@@ -5,6 +5,18 @@
 // am 26.02.2027 ab; bis dahin dienen sie nur als Ausweichlösung.
 const MODELS = ['gpt-transcribe', 'gpt-4o-transcribe', 'whisper-1'];
 
+// Prüft den OpenAI-Code, ohne etwas zu kosten (Liste der Modelle abrufen)
+export async function testOpenAI(key) {
+  let res;
+  try {
+    res = await fetch('https://api.openai.com/v1/models', { headers: { Authorization: `Bearer ${key}` } });
+  } catch {
+    throw new Error('Keine Verbindung zu OpenAI. Bist du online?');
+  }
+  if (res.status === 401) throw new Error('Der Code ist ungültig.');
+  if (!res.ok) throw new Error(`OpenAI antwortet mit Fehler ${res.status}.`);
+}
+
 export async function transcribe(key, blob, hint) {
   const ext = blob.type.includes('mp4') ? 'mp4' : blob.type.includes('ogg') ? 'ogg' : blob.type.includes('wav') ? 'wav' : 'webm';
   let lastError = 'Die Spracherkennung hat nicht geantwortet.';
@@ -23,7 +35,7 @@ export async function transcribe(key, blob, hint) {
       throw new Error('Keine Verbindung zur Spracherkennung. Bist du online?');
     }
     if (res.ok) return ((await res.json()).text || '').trim();
-    if (res.status === 401) throw new Error('Der OpenAI-Schlüssel ist ungültig. Bitte unter „Mehr“ prüfen.');
+    if (res.status === 401) throw new Error('Der OpenAI-Code ist ungültig. Bitte unter „Mehr → KI-Codes“ prüfen.');
     if (res.status === 429) throw new Error('Spracherkennung: zu viele Anfragen oder OpenAI-Guthaben aufgebraucht.');
     const body = await res.json().catch(() => null);
     lastError = `Spracherkennung fehlgeschlagen (${res.status}): ${body?.error?.message || 'unbekannter Fehler'}`;

@@ -80,10 +80,10 @@ async function request(settings, { system, messages, schema, model: modelOverrid
       });
     }
   } catch (err) {
-    if (err instanceof Anthropic.AuthenticationError) throw new Error('Der API-Schlüssel ist ungültig. Bitte in den Einstellungen prüfen.');
+    if (err instanceof Anthropic.AuthenticationError) throw new Error('Der Claude-Code ist ungültig. Bitte unter „Mehr → KI-Codes“ prüfen.');
     // Leeres Guthaben: 402 billing_error, ältere Antworten kamen als 400 mit diesem Text
     if (err instanceof Anthropic.APIError && (err.status === 402 || (err.status === 400 && /credit balance/i.test(err.message || '')))) {
-      throw new Error('Das KI-Guthaben ist aufgebraucht. Unter „Mehr → KI-Prüfer“ einen neuen Schlüssel eintragen.');
+      throw new Error('Das Claude-Guthaben ist aufgebraucht. Unter „Mehr → KI-Codes“ einen neuen Claude-Code eintragen.');
     }
     if (err instanceof Anthropic.PermissionDeniedError) throw new Error('Der API-Schlüssel hat keine Berechtigung für dieses Modell.');
     if (err instanceof Anthropic.RateLimitError) throw new Error('Zu viele Anfragen oder Guthaben aufgebraucht. Bitte kurz warten.');

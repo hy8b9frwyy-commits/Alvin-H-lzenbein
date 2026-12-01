@@ -1,7 +1,7 @@
 import * as store from './store.js';
 import { parseAnki, parseApkg, isPackage, IMG_RE } from './anki.js';
 import * as ai from './ai.js';
-import { transcribe } from './speech.js';
+import { transcribe, testOpenAI } from './speech.js';
 import { attachFlipCard, flyAway } from './flip.js';
 import * as listen from './listen.js';
 import { NACHRICHTEN } from '../nachrichten.js';
@@ -9,8 +9,8 @@ import { NACHRICHTEN } from '../nachrichten.js';
 // ---------- Zustand ----------
 
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Wiederholung je Stufe
-const VERSION = 21; // bei jeder Änderung hochzählen, wird unter „Mehr“ angezeigt
-const NEU = '👂 Neu: Mithören unter „Lernen“. Du lernst mit Anki am Laptop, das Handy hört zu.'; // einmal nach dem Update anzeigen
+const VERSION = 22; // bei jeder Änderung hochzählen, wird unter „Mehr“ angezeigt
+const NEU = '🎤 Neu: In der Mündlichen Prüfung hört das Handy auf Knopfdruck zu und prüft kurz. Mithören mit Anki gibt es unter „Lernen“.'; // einmal nach dem Update anzeigen
 const EXAM_QUESTIONS = 5; // Fragen pro Prüfungsgespräch (Einstieg + Anschlussfragen)
 const CASE_QUESTIONS = 7; // Fragen pro Fallbeispiel
 const CASE_GOAL = 10; // angepeilte Fälle pro Fach für den Gesamtfortschritt
@@ -395,7 +395,17 @@ function fallbackOptions(card) {
   return wrong.length === 3 ? { richtig: card.back, falsch: wrong } : null;
 }
 
+// Laufende Aufnahme der Mündlichen Prüfung beenden (Kartenwechsel, Abbrechen, Beenden)
+function stopOral() {
+  const o = session?.oral;
+  if (!o) return;
+  o.rec?.cancel();
+  o.stream?.getTracks().forEach((t) => t.stop());
+  session.oral = null;
+}
+
 function prepareCurrent() {
+  stopOral();
   const item = session.queue[session.idx];
   session.stage = 'q';
   session.picked = null;
@@ -490,7 +500,7 @@ function viewFaelle() {
     <section class="card">
       <p>Ein Patientenfall wie im M3: Der Prüfer stellt dir eine Situation vor und führt dich in ${CASE_QUESTIONS} Fragen durch Anamnese, Diagnostik und Therapie. Am Ende gibt es eine Note.</p>
       ${hasKey ? `<label class="field"><span>Thema (optional)</span><input id="casetopic" placeholder="z. B. akutes Abdomen, Sepsis, Polytrauma"></label>`
-        : `<p class="error">Dafür braucht es einen API-Schlüssel.</p><button class="btn" data-act="tab" data-tab="mehr">Schlüssel eintragen</button>`}
+        : `<p class="error">Dafür braucht es den Claude-Code.</p><button class="btn" data-act="tab" data-tab="mehr">Code eintragen</button>`}
     </section>
     ${CASE_SUBJECTS.map((f) => `
       <button class="mode ${hasKey ? '' : 'off'}" data-act="startcase" data-fach="${esc(f.name)}" ${hasKey ? '' : 'disabled'}>
@@ -768,7 +778,7 @@ function viewLernen() {
     { id: 'flip', icon: '🃏', name: 'Karteikarten', desc: 'Nur deine Anki-Karten: antippen, umdrehen, Lösung sehen. Ohne Tippen und ohne Sprechen.' },
     { id: 'oral', icon: '🗣️', name: 'Mündliche Prüfung', desc: 'Frage lesen, laut antworten, mit der Musterantwort vergleichen.' },
     { id: 'ki', icon: '🎓', name: 'KI-Prüfer', desc: hasKey ? 'Karte für Karte: Antwort tippen oder diktieren, die KI bewertet.' : 'Braucht einen API-Schlüssel (unter „Mehr“).', off: !hasKey },
-    { id: 'exam', icon: '👩‍⚕️', name: 'Prüfungsgespräch', desc: hasKey ? `Wie im M3: eine Einstiegsfrage, dann ${EXAM_QUESTIONS - 1} Anschlussfragen, die auf deinen Antworten aufbauen. Am Ende gibt es eine Note.` : 'Braucht einen API-Schlüssel (unter „Mehr“).', off: !hasKey },
+    { id: 'exam', icon: '👩‍⚕️', name: 'Prüfungsgespräch', desc: hasKey ? `Wie im M3: eine Einstiegsfrage, dann ${EXAM_QUESTIONS - 1} Anschlussfragen, die auf deinen Antworten aufbauen. Am Ende gibt es eine Note.` : 'Braucht den Claude-Code (unter „Mehr“).', off: !hasKey },
     listenMode(),
   ];
 
@@ -825,13 +835,23 @@ function viewSession() {
   if (session.mode === 'flip') return head + viewFlip(card);
 
   if (session.mode === 'oral') {
-    return head + question + (session.stage === 'q'
-      ? `<p class="hint">Antworte laut, so wie in der Prüfung.</p><button class="btn primary" data-act="reveal">Musterantwort zeigen</button>
-         ${S.settings.apiKey ? `<button class="btn" data-act="tocheck">🎤 Antwort einsprechen und prüfen lassen</button>` : ''}`
-      : `${answer}<p class="hint">Wie lief es?</p><div class="rate">
-          <button class="btn bad" data-act="rate" data-r="bad">Nicht gewusst</button>
-          <button class="btn mid" data-act="rate" data-r="mid">Unsicher</button>
-          <button class="btn good" data-act="rate" data-r="good">Gewusst</button></div>`);
+    const o = session.oral;
+    if (session.stage === 'q') {
+      if (o?.state === 'rec') {
+        return head + question + `<p class="hint">Antworte laut, so wie in der Prüfung.</p>
+          <button class="micbig rec" data-act="oralstop"><span>🎤</span><b>Hört zu … Fertig? Tippen</b></button>
+          <button class="btn ghost" data-act="oralcancel">Abbrechen</button>`;
+      }
+      // Mit beiden Codes: kurz prüfen wie beim Mithören. Nur mit Claude-Code: wie bisher zum KI-Prüfer wechseln.
+      const listenBtn = listenReady() ? `<button class="btn" data-act="oralrec">🎤 Antwort einsprechen und prüfen lassen</button>`
+        : S.settings.apiKey ? `<button class="btn" data-act="tocheck">🎤 Antwort einsprechen und prüfen lassen</button>` : '';
+      return head + question + `<p class="hint">Antworte laut, so wie in der Prüfung.</p><button class="btn primary" data-act="reveal">Musterantwort zeigen</button>${listenBtn}`;
+    }
+    const suggest = o?.state === 'fertig' ? LISTEN_LABEL[o.result.bewertung]?.[0] : null;
+    const rateBtn = (r, text) => `<button class="btn ${r} ${suggest === r ? 'suggest' : ''}" data-act="rate" data-r="${r}">${text}${suggest === r ? '<small>Vorschlag</small>' : ''}</button>`;
+    return head + question + (o ? listenItem({ card: { q: '' }, ...o }, true, false) : '') + answer
+      + `<p class="hint">${suggest ? 'Die KI hat einen Vorschlag markiert. Wie lief es?' : 'Wie lief es?'}</p>
+        <div class="rate">${rateBtn('bad', 'Nicht gewusst')}${rateBtn('mid', 'Unsicher')}${rateBtn('good', 'Gewusst')}</div>`;
   }
 
   if (session.mode === 'mc') {
@@ -874,12 +894,15 @@ const ADDON_FILE = 'downloads/m3-coach-mithoeren.ankiaddon';
 const cardsWord = (n) => `${n} ${n === 1 ? 'Karte' : 'Karten'}`;
 const LISTEN_LABEL = { richtig: ['good', '✓', 'Passt'], teilweise: ['mid', '~', 'Teilweise'], falsch: ['bad', '✗', 'Da fehlt einiges'] };
 
+// Zuhören (Mithören und Mündliche Prüfung) braucht einen Claude-Code und den OpenAI-Code
+const listenReady = () => !!(S.settings.listenApiKey || S.settings.apiKey) && !!S.settings.openaiKey;
+
 function listenMode() {
-  const ready = !!(S.settings.listenApiKey || S.settings.apiKey) && !!S.settings.openaiKey;
+  const ready = listenReady();
   return {
     id: 'listen', icon: '👂', name: 'Mithören (Anki am Laptop)',
     desc: ready ? 'Du lernst mit Anki und sprichst laut, das Handy hört zu und sagt dir nach dem Umdrehen kurz, ob es gepasst hat.'
-      : 'Braucht den KI-Schlüssel und einen OpenAI-Schlüssel (unter „Mehr“).',
+      : 'Braucht den Claude-Code und den OpenAI-Code (unter „Mehr“).',
     off: !ready,
   };
 }
@@ -971,8 +994,8 @@ async function checkListened(item, rec) {
   if (session === current) render();
 }
 
-function listenItem(item, big) {
-  const q = `<p class="listen-q">${esc(item.card.q)}</p>`;
+function listenItem(item, big, showQ = true) {
+  const q = showQ ? `<p class="listen-q">${esc(item.card.q)}</p>` : '';
   if (item.state === 'prueft') return `<section class="card listen-item ${big ? 'big' : ''}">${q}<p class="listen-wait"><span class="spinner small"></span> Prüfe deine Antwort …</p></section>`;
   if (item.state === 'leer') return `<section class="card listen-item quiet ${big ? 'big' : ''}">${q}<p class="muted small">Keine Antwort gehört, nichts berechnet. Sprich vor dem Umdrehen laut.</p></section>`;
   if (item.state === 'fehler') return `<section class="card listen-item ${big ? 'big' : ''}">${q}<p class="error">${esc(item.error)}</p></section>`;
@@ -1160,18 +1183,21 @@ function viewMehr() {
       <label class="field"><span>Eigene Nachrichten (eine pro Zeile)</span><textarea data-set="messages" rows="4" placeholder="Du schaffst das!">${esc(s.messages)}</textarea></label>
     </section>
     <section class="card">
-      <h2>KI-Prüfer</h2>
-      <label class="field"><span>Anthropic-API-Schlüssel</span><input type="password" data-set="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off"></label>
-      <label class="field"><span>Modell</span><select data-set="model">${ai.MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
-      <label class="field"><span>Modell fürs Mithören</span><select data-set="listenModel">${ai.MODELS.map((m) => `<option value="${m.id}" ${m.id === (s.listenModel || ai.LISTEN_DEFAULT_MODEL) ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
-      <label class="field"><span>Eigener Anthropic-Schlüssel fürs Mithören (optional)</span><input type="password" data-set="listenApiKey" value="${esc(s.listenApiKey || '')}" placeholder="leer = derselbe wie oben" autocomplete="off"></label>
-      <label class="field"><span>OpenAI-Schlüssel für bessere Spracherkennung (fürs Mithören nötig)</span><input type="password" data-set="openaiKey" value="${esc(s.openaiKey)}" placeholder="sk-…" autocomplete="off"></label>
-      <p class="muted small">Ohne diesen Schlüssel nutzt der Sprech-Knopf die Erkennung des Geräts. Mit Schlüssel wird die Aufnahme an OpenAI gesendet und dort in Text umgewandelt; das versteht Fachbegriffe deutlich besser.</p>
+      <h2>KI-Codes</h2>
+      <p class="muted small">Zwei Codes von zwei Firmen: Claude prüft deine Antworten, OpenAI hört dir zu.</p>
+      <label class="field"><span>Claude-Code (für alle KI-Funktionen)</span><input type="password" data-set="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off"></label>
+      <label class="field"><span>OpenAI-Code (hört zu, wenn du sprichst)</span><input type="password" data-set="openaiKey" value="${esc(s.openaiKey)}" placeholder="sk-…" autocomplete="off"></label>
       <label class="field"><span>Strenge der Bewertung</span>
         <input type="range" min="1" max="3" step="1" data-set="strict" value="${s.strict || 1}">
         <span class="scale"><span>gnädig</span><span>ausgewogen</span><span>streng</span></span></label>
-      <button class="btn" data-act="testkey">Schlüssel testen</button>
-      <p class="muted small">Der Schlüssel wird nur auf diesem Gerät gespeichert und ist nicht im Backup enthalten. Jede KI-Frage kostet einen kleinen Betrag. Die Texte und Bilder deiner Karten werden dafür an Anthropic gesendet.</p>
+      <button class="btn" data-act="testkey">Codes testen</button>
+      <details class="more">
+        <summary class="muted small">Mehr Optionen</summary>
+        <label class="field"><span>Extra-Claude-Code nur fürs Zuhören (optional)</span><input type="password" data-set="listenApiKey" value="${esc(s.listenApiKey || '')}" placeholder="leer = der Claude-Code oben" autocomplete="off"></label>
+        <label class="field"><span>Modell für KI-Prüfer, Prüfungsgespräch und Fälle</span><select data-set="model">${ai.MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+        <label class="field"><span>Modell fürs Zuhören (Mithören, Mündliche Prüfung)</span><select data-set="listenModel">${ai.MODELS.map((m) => `<option value="${m.id}" ${m.id === (s.listenModel || ai.LISTEN_DEFAULT_MODEL) ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+      </details>
+      <p class="muted small">Die Codes liegen nur auf diesem Gerät und sind nicht im Backup. Jede KI-Frage kostet einen kleinen Betrag. Dafür gehen die Texte deiner Karten an Anthropic und deine Aufnahmen an OpenAI.</p>
     </section>
     <section class="card">
       <h2>Backup</h2>
@@ -1316,6 +1342,48 @@ const actions = {
       el.disabled = false;
     }
   },
+  oralrec: async (el) => {
+    el.disabled = true;
+    try {
+      const stream = await listen.openMic();
+      session.oral = { state: 'rec', stream, rec: listen.startRecording(stream) };
+    } catch (err) {
+      toast(err.message, 6000);
+    }
+    render();
+  },
+  oralcancel: () => { stopOral(); render(); },
+  oralstop: async () => {
+    const o = session.oral;
+    if (!o || o.state !== 'rec') return;
+    const current = session;
+    const card = cardById(current.queue[current.idx].id);
+    o.state = 'prueft';
+    current.stage = 'a';
+    render();
+    try {
+      const { blob, ms } = await o.rec.stop();
+      o.stream.getTracks().forEach((t) => t.stop());
+      o.rec = null;
+      if (!listen.worthChecking(ms, blob.size)) {
+        o.state = 'leer';
+      } else {
+        const toText = (t) => t.replace(IMG_RE, '[Bild]');
+        const hint = `Mündliche Medizinprüfung (M3) auf Deutsch. Eine Studentin beantwortet laut diese Frage von ihrer Lernkarte: ${toText(card.front)}`.replace(/\s+/g, ' ').slice(0, 900);
+        const spoken = await transcribe(S.settings.openaiKey, blob, hint);
+        if (!spoken) {
+          o.state = 'leer';
+        } else {
+          o.result = await ai.checkSpoken(S.settings, { q: toText(card.front), a: toText(card.back) }, spoken);
+          o.state = o.result.bewertung === 'keine_antwort' ? 'leer' : 'fertig';
+        }
+      }
+    } catch (err) {
+      o.state = 'fehler';
+      o.error = err.message;
+    }
+    if (session === current && current.oral === o) render();
+  },
   listenresume: async () => {
     try {
       const stream = await listen.openMic();
@@ -1352,6 +1420,7 @@ const actions = {
   bonus: () => { today().bonus += 10; persist(); render(); },
   quit: () => {
     if (session.mode === 'listen') stopListen();
+    stopOral();
     tab = session.mode === 'listen' ? 'lernen' : session.exam && !session.exam.card ? 'faelle' : 'heute';
     session = null; render(); scrollTo(0, 0);
   },
@@ -1436,18 +1505,22 @@ const actions = {
     pruneMedia().catch(() => {});
   },
   testkey: async (el) => {
-    const { apiKey, listenApiKey } = S.settings;
-    if (!apiKey && !listenApiKey) { toast('Trag erst einen Schlüssel ein.'); return; }
+    const { apiKey, listenApiKey, openaiKey } = S.settings;
+    if (!apiKey && !listenApiKey && !openaiKey) { toast('Trag erst einen Code ein.'); return; }
     el.disabled = true; el.textContent = 'Teste …';
     // Beide Anthropic-Schlüssel prüfen, falls fürs Mithören ein eigener eingetragen ist
-    const checks = [apiKey && ['KI-Prüfer', apiKey], listenApiKey && listenApiKey !== apiKey && ['Mithören', listenApiKey]].filter(Boolean);
+    const checks = [
+      apiKey && ['Claude-Code', () => ai.testKey({ ...S.settings, apiKey })],
+      listenApiKey && listenApiKey !== apiKey && ['Extra-Claude-Code', () => ai.testKey({ ...S.settings, apiKey: listenApiKey })],
+      openaiKey && ['OpenAI-Code', () => testOpenAI(openaiKey)],
+    ].filter(Boolean);
     const failed = [];
-    for (const [name, key] of checks) {
-      try { await ai.testKey({ ...S.settings, apiKey: key }); } catch (err) { failed.push(`${name}: ${err.message}`); }
+    for (const [name, run] of checks) {
+      try { await run(); } catch (err) { failed.push(`${name}: ${err.message}`); }
     }
-    if (failed.length) toast(failed.join(' · '), 7000);
-    else toast(checks.length > 1 ? '✅ Beide Schlüssel funktionieren' : '✅ Schlüssel funktioniert');
-    el.disabled = false; el.textContent = 'Schlüssel testen';
+    if (failed.length) toast(failed.join(' · '), 8000);
+    else toast(checks.length > 1 ? `✅ Alle ${checks.length} Codes funktionieren` : '✅ Code funktioniert');
+    el.disabled = false; el.textContent = 'Codes testen';
   },
   export: () => {
     const copy = { ...S, settings: { ...S.settings, apiKey: '', openaiKey: '', listenApiKey: '' } };

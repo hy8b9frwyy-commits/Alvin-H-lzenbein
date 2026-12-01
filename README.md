@@ -31,13 +31,13 @@ Wichtig: Als installierte App bleiben die Daten zuverlässig erhalten. Trotzdem 
 ## KI-Prüfer einrichten
 
 1. Auf https://console.anthropic.com einen API-Schlüssel anlegen und Guthaben aufladen.
-2. In der App unter **Mehr → KI-Prüfer** eintragen und „Schlüssel testen“ drücken.
+2. In der App unter **Mehr → KI-Codes** eintragen und „Schlüssel testen“ drücken.
 
 Der Schlüssel liegt nur auf dem Gerät. Am besten in der Konsole ein Ausgabenlimit setzen.
 
-Ist das Guthaben leer, meldet die App „Das KI-Guthaben ist aufgebraucht“. Dann in der Konsole Guthaben aufladen oder einen neuen Schlüssel anlegen und unter **Mehr → KI-Prüfer** eintragen; den alten muss man dafür nicht kennen.
+Ist das Guthaben leer, meldet die App „Das KI-Guthaben ist aufgebraucht“. Dann in der Konsole Guthaben aufladen oder einen neuen Schlüssel anlegen und unter **Mehr → KI-Codes** eintragen; den alten muss man dafür nicht kennen.
 
-Fürs Mithören braucht es zusätzlich einen OpenAI-Schlüssel (https://platform.openai.com → API keys), ebenfalls unter **Mehr → KI-Prüfer**.
+Fürs Mithören braucht es zusätzlich einen OpenAI-Schlüssel (https://platform.openai.com → API keys), ebenfalls unter **Mehr → KI-Codes**.
 
 ## Lokal ausprobieren
 
