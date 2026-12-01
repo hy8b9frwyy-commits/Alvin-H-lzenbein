@@ -250,3 +250,51 @@ input[type="range"] { padding: 0; border: 0; background: none; accent-color: var
 .row.sub.first { margin-top: 0; padding-top: 0; border-top: 0; }
 .row.sub h2 { font-size: .8rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
 .muted.nowrap { text-transform: none; }
+
+/* ---------- Karteikarten (Tippen dreht um, Wischen bewertet) ---------- */
+.flip-drag {
+  position: relative; perspective: 1400px; --swipe: 0;
+  touch-action: pan-y; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+  transition: transform .25s ease, opacity .25s ease;
+}
+.flip-drag.dragging { transition: none; }
+.flip-drag.leaving { transition: transform .22s ease-in, opacity .22s ease-in; opacity: 0; pointer-events: none; }
+.flip {
+  display: grid; border-radius: 18px; cursor: pointer;
+  transform-style: preserve-3d; -webkit-transform-style: preserve-3d;
+  transition: transform .45s cubic-bezier(.2, .7, .2, 1);
+}
+.flip.is-flipped { transform: rotateY(180deg); }
+.flip:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.flip-face {
+  grid-area: 1 / 1; min-height: clamp(260px, 48vh, 440px);
+  background: var(--surface); border-radius: 18px; padding: 20px 18px; box-shadow: var(--shadow);
+  display: flex; flex-direction: column; justify-content: center; gap: 10px;
+  backface-visibility: hidden; -webkit-backface-visibility: hidden;
+}
+.flip-face.front { font-size: 1.15rem; font-weight: 600; }
+.flip-face.back { transform: rotateY(180deg); border-left: 4px solid var(--accent); }
+/* Die abgewandte Seite darf keine Klicks abfangen (Safari prüft das sonst nicht) */
+.flip:not(.is-flipped) .back, .flip.is-flipped .front { pointer-events: none; }
+.flip-face small { font-weight: 400; font-size: .75rem; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.flip-q {
+  color: var(--muted); font-size: .88rem; padding-bottom: 10px; border-bottom: 1px solid var(--line);
+  display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+}
+.flip .cardimg { cursor: inherit; -webkit-user-drag: none; }
+.imgwrap { position: relative; display: block; }
+.zoombtn {
+  position: absolute; right: 8px; bottom: 14px; width: 40px; height: 40px; border: 0; border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 88%, transparent); box-shadow: var(--shadow);
+  font-size: 1rem; cursor: zoom-in;
+}
+.noimg + .zoombtn { display: none; }
+.swipe-tag {
+  position: absolute; top: 16px; z-index: 2; pointer-events: none;
+  padding: 4px 10px; border: 2px solid; border-radius: 10px; background: var(--surface);
+  font-weight: 700; font-size: .9rem;
+}
+.swipe-tag.good { left: 16px; color: var(--good); opacity: clamp(0, var(--swipe), 1); transform: rotate(-8deg); }
+.swipe-tag.bad { right: 16px; color: var(--bad); opacity: clamp(0, calc(var(--swipe) * -1), 1); transform: rotate(8deg); }
+.flip-after { visibility: hidden; opacity: 0; transition: opacity .2s; }
+.flip-after.show { visibility: visible; opacity: 1; }

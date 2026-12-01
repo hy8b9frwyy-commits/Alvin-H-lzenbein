@@ -1,0 +1,9 @@
+{
+  "name": "m3-coach",
+  "private": true,
+  "type": "module",
+  "description": "Lern-App fürs M3. Reine Web-App ohne Build-Schritt; package.json nur für die Tests.",
+  "scripts": {
+    "test": "node --test"
+  }
+}

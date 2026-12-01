@@ -2,12 +2,14 @@ import * as store from './store.js';
 import { parseAnki, parseApkg, isPackage, IMG_RE } from './anki.js';
 import * as ai from './ai.js';
 import { transcribe } from './speech.js';
+import { attachFlipCard, flyAway } from './flip.js';
 import { NACHRICHTEN } from '../nachrichten.js';
 
 // ---------- Zustand ----------
 
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Wiederholung je Stufe
-const VERSION = 19; // bei jeder Änderung hochzählen, wird unter „Mehr“ angezeigt
+const VERSION = 20; // bei jeder Änderung hochzählen, wird unter „Mehr“ angezeigt
+const NEU = '🃏 Neu: Karteikarten unter „Lernen“. Antippen zum Umdrehen.'; // einmal nach dem Update anzeigen
 const EXAM_QUESTIONS = 5; // Fragen pro Prüfungsgespräch (Einstieg + Anschlussfragen)
 const CASE_QUESTIONS = 7; // Fragen pro Fallbeispiel
 const CASE_GOAL = 10; // angepeilte Fälle pro Fach für den Gesamtfortschritt
@@ -142,8 +144,11 @@ const sender = () => S.settings.sender || NACHRICHTEN.absender;
 
 // ---------- Hilfen ----------
 
-// Kartentext sicher ausgeben und Bildmarken durch Bilder ersetzen
-const rich = (s) => esc(s).replace(IMG_RE, (_, name) => `<img class="cardimg" data-media="${name}" data-act="zoom" alt="Bild">`);
+// Kartentext sicher ausgeben und Bildmarken durch Bilder ersetzen.
+// Mit `zoomButton` bekommt jedes Bild eine eigene Lupe, weil Tippen auf die Karteikarte sie umdreht.
+const rich = (s, zoomButton = false) => esc(s).replace(IMG_RE, (_, name) => (zoomButton
+  ? `<span class="imgwrap"><img class="cardimg" data-media="${name}" alt="Bild" draggable="false"><button class="zoombtn" data-act="zoomimg" aria-label="Bild vergrößern">🔍</button></span>`
+  : `<img class="cardimg" data-media="${name}" data-act="zoom" alt="Bild">`));
 const hasImage = (s) => s.includes('⟦img:');
 const imageUrls = new Map();
 
@@ -393,6 +398,8 @@ function prepareCurrent() {
   const item = session.queue[session.idx];
   session.stage = 'q';
   session.picked = null;
+  session.flipped = false; // Karteikarte zeigt gerade die Rückseite
+  session.busy = false; // Karteikarte fliegt gerade weg
   session.ki = { history: [], results: [], loading: false, error: '', rated: false };
   if (item && session.mode === 'mc') {
     const card = cardById(item.id);
@@ -757,6 +764,7 @@ function viewLernen() {
   const unseenLeft = pool.filter((c) => !c.seen).length;
 
   const modes = [
+    { id: 'flip', icon: '🃏', name: 'Karteikarten', desc: 'Nur deine Anki-Karten: antippen, umdrehen, Lösung sehen. Ohne Tippen und ohne Sprechen.' },
     { id: 'oral', icon: '🗣️', name: 'Mündliche Prüfung', desc: 'Frage lesen, laut antworten, mit der Musterantwort vergleichen.' },
     { id: 'ki', icon: '🎓', name: 'KI-Prüfer', desc: hasKey ? 'Karte für Karte: Antwort tippen oder diktieren, die KI bewertet.' : 'Braucht einen API-Schlüssel (unter „Mehr“).', off: !hasKey },
     { id: 'exam', icon: '👩‍⚕️', name: 'Prüfungsgespräch', desc: hasKey ? `Wie im M3: eine Einstiegsfrage, dann ${EXAM_QUESTIONS - 1} Anschlussfragen, die auf deinen Antworten aufbauen. Am Ende gibt es eine Note.` : 'Braucht einen API-Schlüssel (unter „Mehr“).', off: !hasKey },
@@ -811,6 +819,8 @@ function viewSession() {
   const question = `<section class="card question"><p class="pre">${rich(card.front)}</p></section>`;
   const answer = `<section class="card answer"><small>Musterantwort</small><p class="pre">${rich(card.back)}</p></section>`;
 
+  if (session.mode === 'flip') return head + viewFlip(card);
+
   if (session.mode === 'oral') {
     return head + question + (session.stage === 'q'
       ? `<p class="hint">Antworte laut, so wie in der Prüfung.</p><button class="btn primary" data-act="reveal">Musterantwort zeigen</button>
@@ -852,6 +862,65 @@ function viewSession() {
        ${last ? `<button class="btn primary" data-act="next">Nächste Karte</button>` : `<button class="btn ghost" data-act="giveup">Weiß ich nicht</button>`}`;
   return head + question + results + (ki.results.length ? `<details class="card"><summary>Musterantwort von deiner Karte</summary><p class="pre">${rich(card.back)}</p></details>` : '') + input
     + (ki.results.length ? `<p class="muted small center">Die KI kann sich irren. Im Zweifel gilt deine Karte bzw. das Lehrbuch.</p>` : '');
+}
+
+// ---------- Karteikarten ----------
+
+const flipHint = (shown) => (shown ? 'Oder wischen: → gewusst, ← nicht gewusst' : 'Tippen zum Umdrehen');
+
+function viewFlip(card) {
+  const shown = session.stage === 'a';
+  const f = session.flipped;
+  return `
+    <div class="flip-drag">
+      <div class="flip ${f ? 'is-flipped' : ''}" role="button" tabindex="0" aria-pressed="${f}" aria-describedby="fliphint">
+        <section class="flip-face front" aria-hidden="${f}"><small>Frage</small><p class="pre">${rich(card.front, true)}</p></section>
+        <section class="flip-face back" aria-hidden="${!f}">
+          <p class="flip-q">${esc(card.front.replace(IMG_RE, '[Bild]'))}</p>
+          <small>Lösung</small><p class="pre">${rich(card.back, true)}</p>
+        </section>
+      </div>
+      <span class="swipe-tag good" aria-hidden="true">✓ Gewusst</span>
+      <span class="swipe-tag bad" aria-hidden="true">✗ Nicht gewusst</span>
+    </div>
+    <p class="hint" id="fliphint">${flipHint(shown)}</p>
+    <div class="rate flip-after ${shown ? 'show' : ''}">
+      <button class="btn bad" data-act="rate" data-r="bad">Nicht gewusst</button>
+      <button class="btn mid" data-act="rate" data-r="mid">Unsicher</button>
+      <button class="btn good" data-act="rate" data-r="good">Gewusst</button></div>`;
+}
+
+// Dreht die Karte direkt im DOM um, damit die Animation läuft (kein neues Rendern)
+function flipCard() {
+  const el = $app.querySelector('.flip');
+  if (!el || session.busy) return;
+  session.flipped = !session.flipped;
+  el.classList.toggle('is-flipped', session.flipped);
+  el.setAttribute('aria-pressed', session.flipped);
+  el.querySelector('.front').setAttribute('aria-hidden', session.flipped);
+  el.querySelector('.back').setAttribute('aria-hidden', !session.flipped);
+  if (session.stage !== 'a') {
+    session.stage = 'a';
+    $app.querySelector('.flip-after').classList.add('show');
+    document.getElementById('fliphint').textContent = flipHint(true);
+  }
+}
+
+// Bewertet die aktuelle Karteikarte: erst wegfliegen lassen, dann nächste Karte
+function rateFlip(rating) {
+  if (session.busy || session.stage !== 'a') return;
+  session.busy = true;
+  const current = session;
+  flyAway($app.querySelector('.flip-drag'), rating, () => {
+    if (session !== current) return; // inzwischen beendet
+    applyRating(current.queue[current.idx], rating);
+    next();
+  });
+}
+
+function bindFlip() {
+  const el = $app.querySelector('.flip-drag');
+  if (el) attachFlipCard(el, { canSwipe: () => session?.stage === 'a' && !session.busy, onTap: flipCard, onSwipe: rateFlip });
 }
 
 function viewKarten() {
@@ -952,7 +1021,11 @@ function viewMehr() {
 function render() {
   $tabs.hidden = !!session;
   document.body.classList.toggle('in-session', !!session);
-  if (session) { setHtml(viewSession()); return; }
+  if (session) {
+    setHtml(viewSession());
+    if (session.mode === 'flip' && !session.done) bindFlip();
+    return;
+  }
   setHtml({ heute: viewHeute, lernen: viewLernen, faelle: viewFaelle, karten: viewKarten, mehr: viewMehr, feedback: viewFeedback }[tab]());
   for (const b of $tabs.querySelectorAll('button')) b.classList.toggle('on', b.dataset.tab === tab);
 }
@@ -1058,7 +1131,10 @@ const actions = {
     if (btn) toggleMic(btn); else document.getElementById('answer')?.focus();
   },
   mic: (el) => toggleMic(el),
-  rate: (el) => { applyRating(session.queue[session.idx], el.dataset.r); next(); },
+  rate: (el) => {
+    if (session.mode === 'flip') { rateFlip(el.dataset.r); return; }
+    applyRating(session.queue[session.idx], el.dataset.r); next();
+  },
   pick: (el) => {
     const i = Number(el.dataset.i);
     session.picked = i;
@@ -1076,6 +1152,7 @@ const actions = {
     box.addEventListener('click', () => box.remove());
     document.body.append(box);
   },
+  zoomimg: (el) => { const img = el.parentElement.querySelector('img'); if (img) actions.zoom(img); },
   giveup: () => {
     const card = cardById(session.queue[session.idx].id);
     applyRating(session.queue[session.idx], 'bad');
@@ -1177,7 +1254,7 @@ const actions = {
       if (reg) await reg.update();
       for (const k of await caches.keys()) await caches.delete(k);
       // Dateien am Browser-Zwischenspeicher vorbei frisch laden
-      await Promise.all(['./', 'index.html', 'js/app.js', 'js/ai.js', 'js/anki.js', 'js/store.js', 'css/style.css', 'nachrichten.js', 'sw.js'].map((u) => fetch(u, { cache: 'reload' })));
+      await Promise.all(['./', 'index.html', 'js/app.js', 'js/flip.js', 'js/ai.js', 'js/anki.js', 'js/store.js', 'css/style.css', 'nachrichten.js', 'sw.js'].map((u) => fetch(u, { cache: 'reload' })));
     } catch { /* offline: einfach neu laden */ }
     location.reload();
   },
@@ -1192,6 +1269,14 @@ const actions = {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (el && !el.disabled) actions[el.dataset.act]?.(el);
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!session || session.mode !== 'flip' || session.done || document.querySelector('.lightbox')) return;
+  if (e.target.closest?.('input, textarea, select')) return;
+  if ((e.key === ' ' || e.key === 'Enter') && !e.target.closest?.('button')) { e.preventDefault(); flipCard(); return; }
+  const rating = { ArrowRight: 'good', 3: 'good', 2: 'mid', ArrowLeft: 'bad', 1: 'bad' }[e.key];
+  if (rating && session.stage === 'a') { e.preventDefault(); rateFlip(rating); }
 });
 
 document.addEventListener('change', async (e) => {
@@ -1229,4 +1314,9 @@ document.addEventListener('change', async (e) => {
   navigator.storage?.persist?.();
   if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
   render();
+  if (S.seenVersion !== VERSION) {
+    if (S.cards.length) toast(NEU, 6000);
+    S.seenVersion = VERSION;
+    persist();
+  }
 })();

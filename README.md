@@ -7,6 +7,7 @@ Reine Web-App ohne Server und ohne Build-Schritt. Alle Daten bleiben auf dem Ger
 ## Funktionen
 
 - **Import aus Anki** als Stapelpaket (.apkg) inklusive Bildern, per Text-Export oder per Einfügen
+- **Karteikarten**: nur die eigenen Anki-Karten; Antippen dreht die Karte um, danach bewerten (Knöpfe, Wischen rechts/links oder am Laptop Leertaste, Pfeile, 1–3)
 - **Mündliche Prüfung**: Frage lesen, laut antworten, Musterantwort vergleichen, selbst bewerten
 - **KI-Prüfer**: Antwort tippen oder diktieren, die KI bewertet anhand der Karte
 - **Prüfungsgespräch**: Einstiegsfrage von einer Karte, dann Anschlussfragen, die auf den Antworten aufbauen, am Ende eine Note
@@ -41,11 +42,20 @@ python3 -m http.server 8000
 
 Dann http://localhost:8000 öffnen. Unter „Karten“ gibt es Beispielkarten zum Testen.
 
+## Tests
+
+```
+node --test
+```
+
+Prüft die Gestenerkennung der Karteikarten (`tests/flip.test.js`). Kein Build-Schritt, keine Abhängigkeiten.
+
 ## Aufbau
 
 - `index.html`, `css/style.css`: Oberfläche
 - `js/app.js`: Ansichten und Lernlogik
 - `js/anki.js`: Import (Pakete und Text)
+- `js/flip.js`: Tippen und Wischen der Karteikarten
 - `js/ai.js`: Anbindung an die Claude-API
 - `js/speech.js`: optionale Spracherkennung über die OpenAI-API
 - `vendor/`: gebündelte Bibliotheken (Anthropic-SDK, sql.js, fflate, fzstd)
