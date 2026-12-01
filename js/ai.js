@@ -36,6 +36,8 @@ export const MODELS = [
   { id: 'claude-haiku-5-5', label: 'Claude Haiku 5.5 (am günstigsten)' },
 ];
 export const DEFAULT_MODEL = MODELS[0].id;
+// Fürs Mithören reicht ein schnelleres, günstigeres Modell (vom Director so gewählt, änderbar unter „Mehr“)
+export const LISTEN_DEFAULT_MODEL = 'claude-sonnet-5-5';
 
 // Wie streng bewertet wird (Einstellung unter „Mehr“): 1 gnädig, 2 ausgewogen, 3 streng.
 const DICTATED = `Die Antworten werden meist eingesprochen und von einer allgemeinen Spracherkennung in Text umgewandelt, die medizinische Fachsprache schlecht kennt. Sie macht aus Fachbegriffen, Eigennamen, Medikamenten und Abkürzungen oft ähnlich klingende Alltagswörter, zerlegt lange Wörter in mehrere kurze oder lässt Silben weg. Lies die Antwort deshalb nie Wort für Wort, sondern als Ganzes: Rekonstruiere aus Klang, Satzzusammenhang, Frage und Thema, was sie tatsächlich gesagt hat. Klingt ein Wort oder eine Wortfolge wie ein Fachbegriff, der an dieser Stelle fachlich passt, dann hat sie diesen Begriff gesagt, und er zählt als genannt. Erfinde dabei nichts hinzu: Was in der Antwort auch klanglich nirgends vorkommt, gilt als nicht gesagt. In "verstanden" gibst du ihre Antwort so wieder, wie du sie nach dieser Rekonstruktion verstanden hast, in ihren Worten und ohne inhaltliche Ergänzungen; darauf beziehen sich Bewertung, Prozentwert und fehlende Punkte.`;
@@ -46,7 +48,9 @@ const STRICTNESS = {
 };
 const withStrictness = (system, settings) => `${system}\n\n${STRICTNESS[settings.strict] || STRICTNESS[1]}`;
 
-async function request(settings, { system, messages, schema }) {
+// `model` und `effort` überschreiben die Einstellungen für einzelne Funktionen (z. B. Mithören).
+// `cacheSystem` legt den Systemtext in den Zwischenspeicher, wenn viele gleichartige Anfragen kommen.
+async function request(settings, { system, messages, schema, model: modelOverride, effort = 'medium', cacheSystem = false }) {
   const Anthropic = await loadSdk();
   const client = new Anthropic({
     apiKey: settings.apiKey,
@@ -54,13 +58,13 @@ async function request(settings, { system, messages, schema }) {
     timeout: 120_000,
     maxRetries: 2,
   });
-  const model = settings.model || DEFAULT_MODEL;
+  const model = modelOverride || settings.model || DEFAULT_MODEL;
   const params = {
     model,
     max_tokens: 16000,
-    system,
+    system: cacheSystem ? [{ type: 'text', text: system, cache_control: { type: 'ephemeral' } }] : system,
     messages,
-    output_config: { effort: 'medium', format: { type: 'json_schema', schema } },
+    output_config: { effort, format: { type: 'json_schema', schema } },
   };
 
   let res;
@@ -77,6 +81,10 @@ async function request(settings, { system, messages, schema }) {
     }
   } catch (err) {
     if (err instanceof Anthropic.AuthenticationError) throw new Error('Der API-Schlüssel ist ungültig. Bitte in den Einstellungen prüfen.');
+    // Leeres Guthaben: 402 billing_error, ältere Antworten kamen als 400 mit diesem Text
+    if (err instanceof Anthropic.APIError && (err.status === 402 || (err.status === 400 && /credit balance/i.test(err.message || '')))) {
+      throw new Error('Das KI-Guthaben ist aufgebraucht. Unter „Mehr → KI-Prüfer“ einen neuen Schlüssel eintragen.');
+    }
     if (err instanceof Anthropic.PermissionDeniedError) throw new Error('Der API-Schlüssel hat keine Berechtigung für dieses Modell.');
     if (err instanceof Anthropic.RateLimitError) throw new Error('Zu viele Anfragen oder Guthaben aufgebraucht. Bitte kurz warten.');
     if (err instanceof Anthropic.APIConnectionError) throw new Error('Keine Verbindung zur KI. Bist du online?');
@@ -264,6 +272,42 @@ export async function caseTurn(settings, cs, answer, mode) {
   const messages = [...cs.history, { role: 'user', content: userText }];
   const { data, content } = await request(settings, { system: withStrictness(`${CASE_SYSTEM}\n\n${NACHHAKEN}`, settings), messages, schema });
   cs.history.push({ role: 'user', content: userText }, { role: 'assistant', content });
+  return data;
+}
+
+// ---------- Mithören: gesprochene Antwort zu einer Anki-Karte, ganz kurzes Feedback ----------
+
+const LISTEN_SYSTEM = `Du bist ein erfahrener, fairer Prüfer für die mündlich-praktische Prüfung des Dritten Abschnitts der Ärztlichen Prüfung (M3) in Deutschland und hilfst einer Medizinstudentin beim Lernen mit ihren Anki-Karten. Sie lernt am Laptop: Sie liest die Frage, spricht ihre Antwort laut aus und dreht dann die Karte um. Ihr Handy nimmt dabei auf. Du bekommst die Frage, die Referenzantwort von ihrer Karte und die automatisch in Text umgewandelte Aufnahme.
+
+Bewerte, ob ihre gesprochene Antwort den Kern der Referenzantwort trifft. Wortlaut und Reihenfolge spielen keine Rolle, fachlich korrekte Ergänzungen sind willkommen. Die Aufnahme kann außer ihrer Antwort auch das Vorlesen der Frage, Füllwörter, Selbstgespräche oder Nebengeräusche enthalten; bewerte nur ihren Antwortversuch. Enthält die Aufnahme gar keinen Antwortversuch (nur Stille oder Rauschen, nur die vorgelesene Frage, ein Gespräch über etwas anderes), ist die Bewertung "keine_antwort". Sagt sie, dass sie es nicht weiß, ist es "falsch". Steht in der Karte [Bild], fehlt dort ein Bild; werte fehlende Bildinhalte nicht als Fehler. Die Referenzantwort ist der Maßstab; erscheint sie dir fachlich falsch oder veraltet, sag das kurz.
+
+Sie sieht deine Rückmeldung nur nebenbei auf dem Handy, während sie schon die Lösung auf der Karte liest. Halte dich deshalb extrem kurz: "kurz" ist ein einziger knapper Satz mit höchstens etwa 15 Wörtern, "fehlt" enthält höchstens drei sehr kurze Stichpunkte mit den wichtigsten fehlenden Punkten (leer, wenn nichts Wichtiges fehlt). In "prozent" gibst du als ganze Zahl von 0 bis 100 an, wie viel der erwarteten Antwort sie inhaltlich abgedeckt hat.`;
+
+const LISTEN_SCHEMA = {
+  type: 'object',
+  properties: {
+    verstanden: { type: 'string' },
+    bewertung: { type: 'string', enum: ['richtig', 'teilweise', 'falsch', 'keine_antwort'] },
+    prozent: { type: 'integer' },
+    kurz: { type: 'string' },
+    fehlt: { type: 'array', items: { type: 'string' } },
+  },
+  required: ['verstanden', 'bewertung', 'prozent', 'kurz', 'fehlt'],
+  additionalProperties: false,
+};
+
+// `card`: { q, a } als Text aus dem Anki-Add-on, `spoken`: erkannter Text der Aufnahme
+export async function checkSpoken(settings, card, spoken) {
+  // Fürs Mithören kann ein eigener Schlüssel eingetragen sein (eigenes Guthaben), sonst gilt der normale
+  const s = settings.listenApiKey ? { ...settings, apiKey: settings.listenApiKey } : settings;
+  const { data } = await request(s, {
+    system: withStrictness(LISTEN_SYSTEM, settings),
+    messages: [{ role: 'user', content: `Frage (Anki-Karte):\n${card.q}\n\nReferenzantwort (Anki-Karte):\n${card.a}\n\nAufnahme:\n${spoken}` }],
+    schema: LISTEN_SCHEMA,
+    model: settings.listenModel || LISTEN_DEFAULT_MODEL,
+    effort: 'low', // schnell, sie ist beim Feedback schon bei der Lösung
+    cacheSystem: true, // gleicher Systemtext für jede Karte der Sitzung
+  });
   return data;
 }
 

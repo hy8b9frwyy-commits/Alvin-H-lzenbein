@@ -3,13 +3,14 @@ import { parseAnki, parseApkg, isPackage, IMG_RE } from './anki.js';
 import * as ai from './ai.js';
 import { transcribe } from './speech.js';
 import { attachFlipCard, flyAway } from './flip.js';
+import * as listen from './listen.js';
 import { NACHRICHTEN } from '../nachrichten.js';
 
 // ---------- Zustand ----------
 
 const INTERVALS = [0, 1, 3, 7, 14, 30]; // Tage bis zur nächsten Wiederholung je Stufe
-const VERSION = 20; // bei jeder Änderung hochzählen, wird unter „Mehr“ angezeigt
-const NEU = '🃏 Neu: Karteikarten unter „Lernen“. Antippen zum Umdrehen.'; // einmal nach dem Update anzeigen
+const VERSION = 21; // bei jeder Änderung hochzählen, wird unter „Mehr“ angezeigt
+const NEU = '👂 Neu: Mithören unter „Lernen“. Du lernst mit Anki am Laptop, das Handy hört zu.'; // einmal nach dem Update anzeigen
 const EXAM_QUESTIONS = 5; // Fragen pro Prüfungsgespräch (Einstieg + Anschlussfragen)
 const CASE_QUESTIONS = 7; // Fragen pro Fallbeispiel
 const CASE_GOAL = 10; // angepeilte Fälle pro Fach für den Gesamtfortschritt
@@ -21,7 +22,7 @@ const CASE_SUBJECTS = [
 const SICHER_AB = 3; // ab dieser Stufe gilt eine Karte als "sitzt"
 
 const fresh = () => ({
-  settings: { name: '', sender: '', examDate: '', newPerDay: 0, messages: '', apiKey: '', openaiKey: '', model: ai.DEFAULT_MODEL, strict: 1 },
+  settings: { name: '', sender: '', examDate: '', newPerDay: 0, messages: '', apiKey: '', openaiKey: '', model: ai.DEFAULT_MODEL, strict: 1, listenChannel: '', listenModel: ai.LISTEN_DEFAULT_MODEL, listenApiKey: '' },
   cards: [],
   days: {},
   achievements: {},
@@ -752,7 +753,7 @@ function feedbackText(items) {
 }
 
 function viewLernen() {
-  if (!S.cards.length) return `<header class="hero"><h1>Lernen</h1></header><section class="card center"><p class="muted">Importiere zuerst Karten.</p><button class="btn primary" data-act="tab" data-tab="karten">Zu den Karten</button></section>`;
+  if (!S.cards.length) return `<header class="hero"><h1>Lernen</h1></header><section class="card center"><p class="muted">Importiere zuerst Karten.</p><button class="btn primary" data-act="tab" data-tab="karten">Zu den Karten</button></section>${listenModeButton()}`;
   const d = today();
   const k = todayKey();
   const deck = viewLernen.deck || '';
@@ -768,6 +769,7 @@ function viewLernen() {
     { id: 'oral', icon: '🗣️', name: 'Mündliche Prüfung', desc: 'Frage lesen, laut antworten, mit der Musterantwort vergleichen.' },
     { id: 'ki', icon: '🎓', name: 'KI-Prüfer', desc: hasKey ? 'Karte für Karte: Antwort tippen oder diktieren, die KI bewertet.' : 'Braucht einen API-Schlüssel (unter „Mehr“).', off: !hasKey },
     { id: 'exam', icon: '👩‍⚕️', name: 'Prüfungsgespräch', desc: hasKey ? `Wie im M3: eine Einstiegsfrage, dann ${EXAM_QUESTIONS - 1} Anschlussfragen, die auf deinen Antworten aufbauen. Am Ende gibt es eine Note.` : 'Braucht einen API-Schlüssel (unter „Mehr“).', off: !hasKey },
+    listenMode(),
   ];
 
   return `
@@ -801,6 +803,7 @@ function sessionHeader() {
 
 function viewSession() {
   if (session.mode === 'exam') return viewExam();
+  if (session.mode === 'listen') return viewListen();
   if (session.loading) return `<section class="card center tall"><div class="spinner"></div><h2>Die KI erstellt Antwortoptionen …</h2><p class="muted">Das dauert einen Moment.</p></section>`;
   if (session.done) {
     const d = today();
@@ -862,6 +865,174 @@ function viewSession() {
        ${last ? `<button class="btn primary" data-act="next">Nächste Karte</button>` : `<button class="btn ghost" data-act="giveup">Weiß ich nicht</button>`}`;
   return head + question + results + (ki.results.length ? `<details class="card"><summary>Musterantwort von deiner Karte</summary><p class="pre">${rich(card.back)}</p></details>` : '') + input
     + (ki.results.length ? `<p class="muted small center">Die KI kann sich irren. Im Zweifel gilt deine Karte bzw. das Lehrbuch.</p>` : '');
+}
+
+// ---------- Mithören (Anki am Laptop, Handy hört zu) ----------
+
+let mic = null; // { stream, ctx, wake, sub }: Mikrofon, Ton, Bildschirmsperre und Verbindung der laufenden Sitzung
+const ADDON_FILE = 'downloads/m3-coach-mithoeren.ankiaddon';
+const cardsWord = (n) => `${n} ${n === 1 ? 'Karte' : 'Karten'}`;
+const LISTEN_LABEL = { richtig: ['good', '✓', 'Passt'], teilweise: ['mid', '~', 'Teilweise'], falsch: ['bad', '✗', 'Da fehlt einiges'] };
+
+function listenMode() {
+  const ready = !!(S.settings.listenApiKey || S.settings.apiKey) && !!S.settings.openaiKey;
+  return {
+    id: 'listen', icon: '👂', name: 'Mithören (Anki am Laptop)',
+    desc: ready ? 'Du lernst mit Anki und sprichst laut, das Handy hört zu und sagt dir nach dem Umdrehen kurz, ob es gepasst hat.'
+      : 'Braucht den KI-Schlüssel und einen OpenAI-Schlüssel (unter „Mehr“).',
+    off: !ready,
+  };
+}
+
+const listenModeButton = () => {
+  const m = listenMode();
+  return `<button class="mode ${m.off ? 'off' : ''}" data-act="start" data-mode="listen" ${m.off ? 'disabled' : ''}>
+    <span class="mode-icon">${m.icon}</span><span><b>${m.name}</b><small>${m.desc}</small></span></button>`;
+};
+
+function startListen() {
+  if (!S.settings.listenChannel) { S.settings.listenChannel = listen.newChannel(); persist(); }
+  session = { mode: 'listen', stage: 'setup', conn: 'aus', current: null, rec: null, results: [], checked: 0, good: 0, micLost: false };
+  render();
+  scrollTo(0, 0);
+}
+
+function stopListen() {
+  if (session?.mode === 'listen') { session.rec?.cancel(); session.rec = null; }
+  if (!mic) return;
+  mic.sub?.close();
+  mic.stream?.getTracks().forEach((t) => t.stop());
+  mic.wake?.release();
+  mic.ctx?.close?.().catch(() => {});
+  mic = null;
+}
+
+function flash(kind) {
+  document.body.classList.remove('flash-good', 'flash-mid', 'flash-bad');
+  void document.body.offsetWidth; // Animation neu starten
+  document.body.classList.add(`flash-${kind}`);
+  setTimeout(() => document.body.classList.remove(`flash-${kind}`), 900);
+}
+
+function onListenEvent(evt) {
+  if (session?.mode !== 'listen' || session.stage !== 'running') return;
+  if (!S.listenSeen) { S.listenSeen = true; persist(); }
+  if (evt.t === 'test') { toast('✅ Anki ist verbunden'); return; }
+  if (evt.t === 'q') {
+    // Neue Karte: eine noch laufende Aufnahme gehört zu einer übersprungenen Karte und fällt weg
+    session.rec?.cancel();
+    session.current = { id: evt.id, q: evt.q, a: evt.a };
+    session.rec = mic?.stream ? listen.startRecording(mic.stream) : null;
+    render();
+    return;
+  }
+  if (evt.t === 'a' && session.current && session.current.id === evt.id) {
+    const item = { card: session.current, state: 'prueft' };
+    const rec = session.rec;
+    session.current = null;
+    session.rec = null;
+    session.results.unshift(item);
+    render();
+    checkListened(item, rec);
+  }
+}
+
+async function checkListened(item, rec) {
+  const current = session;
+  try {
+    const { blob, ms } = rec ? await rec.stop() : { blob: new Blob(), ms: 0 };
+    if (!listen.worthChecking(ms, blob.size)) {
+      item.state = 'leer';
+    } else {
+      // Nur die Frage als Hinweis, nicht die Lösung: sonst „hört“ die Erkennung womöglich Begriffe, die nicht gesagt wurden
+      const hint = `Mündliche Medizinprüfung (M3) auf Deutsch. Eine Studentin beantwortet laut diese Frage von ihrer Lernkarte: ${item.card.q}`.replace(/\s+/g, ' ').slice(0, 900);
+      const spoken = await transcribe(S.settings.openaiKey, blob, hint);
+      if (!spoken) {
+        item.state = 'leer';
+      } else {
+        const res = await ai.checkSpoken(S.settings, item.card, spoken);
+        item.result = res;
+        item.state = res.bewertung === 'keine_antwort' ? 'leer' : 'fertig';
+        if (item.state === 'fertig') {
+          const kind = LISTEN_LABEL[res.bewertung][0];
+          listen.beep(mic?.ctx, kind);
+          flash(kind);
+          current.checked++;
+          if (kind === 'good') current.good++;
+          S.stats.listened = (S.stats.listened || 0) + 1;
+          persist();
+        }
+      }
+    }
+  } catch (err) {
+    item.state = 'fehler';
+    item.error = err.message;
+  }
+  if (session === current) render();
+}
+
+function listenItem(item, big) {
+  const q = `<p class="listen-q">${esc(item.card.q)}</p>`;
+  if (item.state === 'prueft') return `<section class="card listen-item ${big ? 'big' : ''}">${q}<p class="listen-wait"><span class="spinner small"></span> Prüfe deine Antwort …</p></section>`;
+  if (item.state === 'leer') return `<section class="card listen-item quiet ${big ? 'big' : ''}">${q}<p class="muted small">Keine Antwort gehört, nichts berechnet. Sprich vor dem Umdrehen laut.</p></section>`;
+  if (item.state === 'fehler') return `<section class="card listen-item ${big ? 'big' : ''}">${q}<p class="error">${esc(item.error)}</p></section>`;
+  const r = item.result;
+  const [cls, icon, label] = LISTEN_LABEL[r.bewertung];
+  const p = percent(r.prozent);
+  return `<section class="card listen-item feedback ${cls} ${big ? 'big' : ''}">
+    <div class="listen-verdict"><span class="listen-icon" aria-hidden="true">${icon}</span><h3>${label}${p != null ? ` · ${p} %` : ''}</h3></div>
+    ${q}
+    <p>${esc(r.kurz)}</p>
+    ${r.fehlt.length ? `<ul class="listen-missing">${r.fehlt.slice(0, 3).map((f) => `<li>${esc(f)}</li>`).join('')}</ul>` : ''}
+    ${big && r.verstanden ? `<details><summary class="muted small">So habe ich dich verstanden</summary><p class="muted small">„${esc(r.verstanden)}“</p></details>` : ''}
+  </section>`;
+}
+
+function viewListen() {
+  const head = `<div class="sess-head"><button class="icon-btn" data-act="quit" aria-label="Beenden">✕</button><b class="sess-title">👂 Mithören</b></div>`;
+  if (session.stage === 'setup') {
+    const s = S.settings;
+    const steps = `
+      <ol class="steps">
+        <li><b>Add-on auf den Laptop holen:</b> diese Seite am Laptop öffnen und dort <a href="${ADDON_FILE}" download>das Add-on laden</a>, oder den Link per AirDrop schicken.
+          <button class="btn small-btn" data-act="listenshare">Link zum Add-on teilen</button></li>
+        <li><b>Installieren:</b> die Datei doppelt anklicken (öffnet Anki) oder in Anki <b>Extras → Erweiterungen → Aus Datei installieren</b>. Danach Anki neu starten.</li>
+        <li><b>Code eintippen:</b> Anki fragt einmal danach (sonst <b>Extras → M3 Coach: Code eingeben</b>):
+          <span class="code-row"><code class="code">${esc(s.listenChannel)}</code><button class="btn small-btn" data-act="listencopy">Kopieren</button></span></li>
+        <li><b>Testen:</b> hier auf „Los geht’s“ tippen, dann in Anki <b>Extras → M3 Coach: Verbindung testen</b>.</li>
+      </ol>`;
+    return `${head}
+      <section class="card"><p>Du lernst wie immer mit Anki am Laptop und sprichst deine Antwort laut aus. Das Handy hört zu und sagt dir kurz nach dem Umdrehen, ob es gepasst hat.</p></section>
+      ${S.listenSeen
+        ? `<details class="card"><summary>Einrichtung am Laptop</summary>${steps}</details>`
+        : `<section class="card"><h2>Einmal am Laptop einrichten</h2>${steps}</section>`}
+      <section class="card">
+        <h2>Vor dem Start</h2>
+        <ul class="steps">
+          <li>Handy neben den Laptop legen, am besten am Ladekabel.</li>
+          <li>Diese App offen lassen, der Bildschirm bleibt an.</li>
+          <li>Ton an (Schalter an der Seite), dann hörst du nach jeder Karte einen kurzen Ton.</li>
+        </ul>
+        <p class="muted small">Kosten: etwa 1 Cent pro Karte. Mithören geht für rund 125 Karten am Tag.</p>
+      </section>
+      <button class="btn primary" data-act="listengo">Los geht’s</button>`;
+  }
+
+  const status = session.micLost ? ['warn', 'Mikrofon unterbrochen']
+    : session.conn === 'weg' ? ['warn', 'Verbindung unterbrochen, versuche es neu …']
+      : session.conn !== 'ok' ? ['wait', 'Verbinde …']
+        : session.current ? ['rec', 'Hört zu …']
+          : ['ok', 'Bereit. Warte auf die nächste Karte in Anki.'];
+  const [last, ...older] = session.results;
+  return `${head}
+    <div class="listen-status ${status[0]}" role="status"><span class="listen-dot"></span>${status[1]}</div>
+    ${session.micLost ? `<button class="btn primary" data-act="listenresume">Mikrofon wieder einschalten</button>` : ''}
+    ${session.current ? `<p class="listen-now">${esc(session.current.q)}</p>` : ''}
+    ${last ? listenItem(last, true) : `<section class="card center"><p class="muted">Lern in Anki los: Frage lesen, laut antworten, umdrehen. Das Feedback erscheint dann hier.</p></section>`}
+    ${older.slice(0, 15).map((it) => listenItem(it, false)).join('')}
+    ${session.checked ? `<p class="muted small center">${cardsWord(session.checked)} geprüft · ${session.good} gepasst</p>` : ''}
+    ${session.wake === false ? `<p class="muted small">Falls der Bildschirm ausgeht: Einstellungen → Anzeige &amp; Helligkeit → Automatische Sperre → Nie (nur solange du lernst).</p>` : ''}
+    <button class="btn" data-act="listenstop">Beenden</button>`;
 }
 
 // ---------- Karteikarten ----------
@@ -991,7 +1162,9 @@ function viewMehr() {
       <h2>KI-Prüfer</h2>
       <label class="field"><span>Anthropic-API-Schlüssel</span><input type="password" data-set="apiKey" value="${esc(s.apiKey)}" placeholder="sk-ant-…" autocomplete="off"></label>
       <label class="field"><span>Modell</span><select data-set="model">${ai.MODELS.map((m) => `<option value="${m.id}" ${m.id === s.model ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
-      <label class="field"><span>OpenAI-Schlüssel für bessere Spracherkennung (optional)</span><input type="password" data-set="openaiKey" value="${esc(s.openaiKey)}" placeholder="sk-…" autocomplete="off"></label>
+      <label class="field"><span>Modell fürs Mithören</span><select data-set="listenModel">${ai.MODELS.map((m) => `<option value="${m.id}" ${m.id === (s.listenModel || ai.LISTEN_DEFAULT_MODEL) ? 'selected' : ''}>${m.label}</option>`).join('')}</select></label>
+      <label class="field"><span>Eigener Anthropic-Schlüssel fürs Mithören (optional)</span><input type="password" data-set="listenApiKey" value="${esc(s.listenApiKey || '')}" placeholder="leer = derselbe wie oben" autocomplete="off"></label>
+      <label class="field"><span>OpenAI-Schlüssel für bessere Spracherkennung (fürs Mithören nötig)</span><input type="password" data-set="openaiKey" value="${esc(s.openaiKey)}" placeholder="sk-…" autocomplete="off"></label>
       <p class="muted small">Ohne diesen Schlüssel nutzt der Sprech-Knopf die Erkennung des Geräts. Mit Schlüssel wird die Aufnahme an OpenAI gesendet und dort in Text umgewandelt; das versteht Fachbegriffe deutlich besser.</p>
       <label class="field"><span>Strenge der Bewertung</span>
         <input type="range" min="1" max="3" step="1" data-set="strict" value="${s.strict || 1}">
@@ -1115,13 +1288,72 @@ Wo liegt der McBurney-Punkt?;Zwischen äußerem und mittlerem Drittel der Linie 
 
 const actions = {
   tab: (el) => { tab = el.dataset.tab; render(); scrollTo(0, 0); },
-  start: (el) => (el.dataset.mode === 'exam' ? startExam(viewLernen.deck || '') : startSession(el.dataset.mode, viewLernen.deck || '', el.dataset.kind)),
+  start: (el) => (el.dataset.mode === 'exam' ? startExam(viewLernen.deck || '')
+    : el.dataset.mode === 'listen' ? startListen()
+      : startSession(el.dataset.mode, viewLernen.deck || '', el.dataset.kind)),
+  listengo: async (el) => {
+    el.disabled = true;
+    try {
+      const stream = await listen.openMic();
+      const AC = window.AudioContext || window.webkitAudioContext;
+      const ctx = AC ? new AC() : null;
+      await ctx?.resume?.();
+      const wake = await listen.keepAwake();
+      mic = { stream, ctx, wake, sub: null };
+      Object.assign(session, { stage: 'running', conn: 'verbinde', wake: wake.supported });
+      const current = session;
+      mic.sub = listen.subscribe(S.settings.listenChannel, {
+        onOpen: () => { if (session === current) { current.conn = 'ok'; render(); } },
+        onError: () => { if (session === current && current.conn === 'ok') { current.conn = 'weg'; render(); } },
+        onEvent: onListenEvent,
+      });
+      listen.beep(ctx, 'ready');
+      render();
+    } catch (err) {
+      stopListen();
+      toast(err.message, 6000);
+      el.disabled = false;
+    }
+  },
+  listenresume: async () => {
+    try {
+      const stream = await listen.openMic();
+      mic.stream.getTracks().forEach((t) => t.stop());
+      mic.stream = stream;
+      await mic.ctx?.resume?.();
+      session.micLost = false;
+      render();
+    } catch (err) { toast(err.message, 6000); }
+  },
+  listenstop: () => {
+    const { checked, good } = session;
+    stopListen();
+    session = null;
+    tab = 'lernen';
+    render();
+    scrollTo(0, 0);
+    if (checked) toast(`${good} von ${cardsWord(checked)} gepasst. ${pick(NACHRICHTEN.lob)}`, 5000);
+  },
+  listencopy: async () => {
+    try { await navigator.clipboard.writeText(S.settings.listenChannel); toast('Code kopiert'); } catch { toast('Kopieren ging nicht, bitte abtippen.'); }
+  },
+  listenshare: async () => {
+    const url = new URL(ADDON_FILE, location.href).href;
+    try {
+      if (navigator.share) await navigator.share({ title: 'M3 Coach Add-on für Anki', url });
+      else { await navigator.clipboard.writeText(url); toast('Link kopiert'); }
+    } catch { /* Teilen abgebrochen */ }
+  },
   examsend: () => examSend('weiter'),
   examstop: () => examSend('abbruch'),
   examagain: () => (session.exam.card ? startExam(session.deck) : startCase(session.exam.fach, session.exam.thema)),
   startcase: (el) => startCase(el.dataset.fach, (document.getElementById('casetopic')?.value || '').trim()),
   bonus: () => { today().bonus += 10; persist(); render(); },
-  quit: () => { tab = session.exam && !session.exam.card ? 'faelle' : 'heute'; session = null; render(); scrollTo(0, 0); },
+  quit: () => {
+    if (session.mode === 'listen') stopListen();
+    tab = session.mode === 'listen' ? 'lernen' : session.exam && !session.exam.card ? 'faelle' : 'heute';
+    session = null; render(); scrollTo(0, 0);
+  },
   reveal: () => { session.stage = 'a'; render(); },
   // Von der Selbstbewertung zur KI-Prüfung wechseln (gilt für den Rest der Runde)
   tocheck: () => {
@@ -1203,14 +1435,21 @@ const actions = {
     pruneMedia().catch(() => {});
   },
   testkey: async (el) => {
-    if (!S.settings.apiKey) { toast('Trag erst einen Schlüssel ein.'); return; }
+    const { apiKey, listenApiKey } = S.settings;
+    if (!apiKey && !listenApiKey) { toast('Trag erst einen Schlüssel ein.'); return; }
     el.disabled = true; el.textContent = 'Teste …';
-    try { await ai.testKey(S.settings); toast('✅ Schlüssel funktioniert'); }
-    catch (err) { toast(err.message, 6000); }
+    // Beide Anthropic-Schlüssel prüfen, falls fürs Mithören ein eigener eingetragen ist
+    const checks = [apiKey && ['KI-Prüfer', apiKey], listenApiKey && listenApiKey !== apiKey && ['Mithören', listenApiKey]].filter(Boolean);
+    const failed = [];
+    for (const [name, key] of checks) {
+      try { await ai.testKey({ ...S.settings, apiKey: key }); } catch (err) { failed.push(`${name}: ${err.message}`); }
+    }
+    if (failed.length) toast(failed.join(' · '), 7000);
+    else toast(checks.length > 1 ? '✅ Beide Schlüssel funktionieren' : '✅ Schlüssel funktioniert');
     el.disabled = false; el.textContent = 'Schlüssel testen';
   },
   export: () => {
-    const copy = { ...S, settings: { ...S.settings, apiKey: '', openaiKey: '' } };
+    const copy = { ...S, settings: { ...S.settings, apiKey: '', openaiKey: '', listenApiKey: '' } };
     const url = URL.createObjectURL(new Blob([JSON.stringify(copy)], { type: 'application/json' }));
     const a = Object.assign(document.createElement('a'), { href: url, download: `m3-coach-backup-${todayKey()}.json` });
     a.click();
@@ -1254,7 +1493,7 @@ const actions = {
       if (reg) await reg.update();
       for (const k of await caches.keys()) await caches.delete(k);
       // Dateien am Browser-Zwischenspeicher vorbei frisch laden
-      await Promise.all(['./', 'index.html', 'js/app.js', 'js/flip.js', 'js/ai.js', 'js/anki.js', 'js/store.js', 'css/style.css', 'nachrichten.js', 'sw.js'].map((u) => fetch(u, { cache: 'reload' })));
+      await Promise.all(['./', 'index.html', 'js/app.js', 'js/flip.js', 'js/listen.js', 'js/speech.js', 'js/ai.js', 'js/anki.js', 'js/store.js', 'css/style.css', 'nachrichten.js', 'sw.js'].map((u) => fetch(u, { cache: 'reload' })));
     } catch { /* offline: einfach neu laden */ }
     location.reload();
   },
@@ -1269,6 +1508,12 @@ const actions = {
 document.addEventListener('click', (e) => {
   const el = e.target.closest('[data-act]');
   if (el && !el.disabled) actions[el.dataset.act]?.(el);
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !mic || session?.mode !== 'listen') return;
+  mic.ctx?.resume?.().catch(() => {});
+  if (mic.stream.getAudioTracks().some((t) => t.readyState === 'ended')) { session.micLost = true; render(); }
 });
 
 document.addEventListener('keydown', (e) => {
@@ -1297,8 +1542,8 @@ document.addEventListener('change', async (e) => {
       const data = JSON.parse(await el.files[0].text());
       if (!Array.isArray(data.cards) || !data.settings) throw new Error();
       if (!confirm(`Backup mit ${data.cards.length} Karten einspielen? Der aktuelle Stand wird ersetzt.`)) return;
-      const { apiKey, openaiKey } = S.settings;
-      S = { ...fresh(), ...data, settings: { ...fresh().settings, ...data.settings, apiKey, openaiKey } };
+      const { apiKey, openaiKey, listenApiKey } = S.settings;
+      S = { ...fresh(), ...data, settings: { ...fresh().settings, ...data.settings, apiKey, openaiKey, listenApiKey } };
       persist(); render(); toast('Backup eingespielt');
     } catch { toast('Das ist kein gültiges Backup.'); }
   }
