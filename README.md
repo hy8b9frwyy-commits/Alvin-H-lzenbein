@@ -58,7 +58,7 @@ So läuft es:
 Grenzen und Kosten:
 
 - ntfy.sh erlaubt ohne Konto 250 Nachrichten pro Tag und Internetanschluss, also rund 125 Karten. Mehr geht mit einem ntfy-Abo oder einem anderen Relay.
-- Pro Karte etwa 1 Cent (Sonnet) plus etwa 0,2 Cent Spracherkennung.
+- Pro Karte grob 0,3 Cent für Claude (Sonnet 5.5, niedriger Aufwand, Systemtext zwischengespeichert) plus etwa 0,2 Cent Spracherkennung (gpt-transcribe, 0,45 Cent pro Minute). Geschätzt; die echten Zahlen stehen in der Claude Console unter Usage.
 - Am iPhone muss die App offen bleiben. Das Mikrofon läuft nur, solange die Seite sichtbar ist.
 
 Add-on bauen (nach Änderungen am Add-on):

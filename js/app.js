@@ -992,6 +992,7 @@ function viewListen() {
   const head = `<div class="sess-head"><button class="icon-btn" data-act="quit" aria-label="Beenden">✕</button><b class="sess-title">👂 Mithören</b></div>`;
   if (session.stage === 'setup') {
     const s = S.settings;
+    const why = `<p class="why"><b>Warum am Laptop?</b> Das Handy muss wissen, welche Karte in Anki gerade offen ist und wann du sie umdrehst. Das sagt ihm ein kleines Zusatzprogramm (Add-on) in Anki. Es kommt einmal auf den Laptop, danach musst du dort nichts mehr tun.</p>`;
     const steps = `
       <ol class="steps">
         <li><b>Add-on auf den Laptop holen:</b> diese Seite am Laptop öffnen und dort <a href="${ADDON_FILE}" download>das Add-on laden</a>, oder den Link per AirDrop schicken.
@@ -1004,8 +1005,8 @@ function viewListen() {
     return `${head}
       <section class="card"><p>Du lernst wie immer mit Anki am Laptop und sprichst deine Antwort laut aus. Das Handy hört zu und sagt dir kurz nach dem Umdrehen, ob es gepasst hat.</p></section>
       ${S.listenSeen
-        ? `<details class="card"><summary>Einrichtung am Laptop</summary>${steps}</details>`
-        : `<section class="card"><h2>Einmal am Laptop einrichten</h2>${steps}</section>`}
+        ? `<details class="card"><summary>Einrichtung am Laptop</summary>${why}${steps}</details>`
+        : `<section class="card"><h2>Einmal am Laptop einrichten</h2>${why}${steps}</section>`}
       <section class="card">
         <h2>Vor dem Start</h2>
         <ul class="steps">
@@ -1013,7 +1014,7 @@ function viewListen() {
           <li>Diese App offen lassen, der Bildschirm bleibt an.</li>
           <li>Ton an (Schalter an der Seite), dann hörst du nach jeder Karte einen kurzen Ton.</li>
         </ul>
-        <p class="muted small">Kosten: etwa 1 Cent pro Karte. Mithören geht für rund 125 Karten am Tag.</p>
+        <p class="muted small">Mithören klappt für bis zu etwa 125 Karten am Tag.</p>
       </section>
       <button class="btn primary" data-act="listengo">Los geht’s</button>`;
   }
